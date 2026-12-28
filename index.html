@@ -419,6 +419,8 @@ font-size: 4vh;
 .game-atual { font-size: 20px; }
 .btn-acao-painel { width: 90%; height: 40px; font-size: 13px; }
 }
+#relogio-espera { display: none; position: fixed; inset: 0; z-index: 9999; background: #000; color: #00FF66; flex-direction: column; align-items: center; justify-content: center; text-align: center; font-size: 20px; font-weight: bold; line-height: 1.4; padding: 10px; }
+#relogio-espera small { color: #aaa; font-size: 14px; font-weight: normal; margin-top: 8px; }
 </style>
 </head>
 
@@ -587,6 +589,8 @@ Tênis tradicional: 6 games, melhor de 3 sets, com vantagem e tie-break em 6x6.
 
 <div class="divisor">Ou controle pelo Watch</div>
 
+<button type="button" class="btn-avancado" onclick="copiarLinkFixoRelogio()">COPIAR LINK FIXO DO RELÓGIO</button>
+
 <div class="campo">
 <label>Código da Sala:</label>
 <input type="number" id="cfg-codigo-sala" placeholder="Ex: 4829">
@@ -667,6 +671,8 @@ Tênis tradicional: 6 games, melhor de 3 sets, com vantagem e tie-break em 6x6.
 </button>
 </div>
 
+<div id="relogio-espera">Aguardando partida<small>Comece o jogo no celular</small></div>
+
 <div id="modo-relogio-leve">
 <div id="relogio-aviso">TROCA DE LADO</div>
 
@@ -720,6 +726,8 @@ let ultimoPlacarFalado = "";
 let ultimoComandoRelogio = null;
 let ultimoAvisoVisualRelogio = null;
 let intervaloCronometro = null;
+let relogioLinkFixo = false;
+let ignorarPrimeiroComando = false;
 
 let configs = {
 nomeA: "Jogador A",
@@ -815,8 +823,10 @@ let vencedor = jogo.setsA > jogo.setsB ? configs.nomeA : configs.nomeB;
 let inicio = jogo.inicioPartida || new Date().getTime();
 let fim = jogo.tempoFinalPartida || new Date().getTime();
 
+jogo.idHistorico = Date.now().toString() + Math.floor(Math.random() * 9999).toString();
+
 let partida = {
-id: Date.now().toString() + Math.floor(Math.random() * 9999).toString(),
+id: jogo.idHistorico,
 data: fim,
 nomeA: configs.nomeA,
 nomeB: configs.nomeB,
@@ -1145,7 +1155,8 @@ localStorage.setItem("placarPro_partidaAtual", JSON.stringify({
 configs: configs,
 jogo: jogo,
 salaId: salaId,
-ehRelogio: ehRelogio
+ehRelogio: ehRelogio,
+ultimoComandoRelogio: ultimoComandoRelogio
 }));
 } catch(e) {}
 }
@@ -1184,6 +1195,9 @@ jogo = obj.jogo || jogo;
 garantirEstruturaEstatisticas();
 salaId = obj.salaId || null;
 ehRelogio = obj.ehRelogio || false;
+// O último toque do relógio já contado não pode contar de novo ao reabrir.
+ignorarPrimeiroComando = obj.ultimoComandoRelogio === undefined;
+ultimoComandoRelogio = obj.ultimoComandoRelogio || null;
 
 document.getElementById("tela-config").style.display = "none";
 document.getElementById("tela-placar").style.display = "flex";
@@ -1193,6 +1207,7 @@ atualizarTelaRelogioLeve();
 iniciarCronometroVisual();
 
 if (salaId) {
+publicarSalaNoLinkFixo();
 setTimeout(() => {
 escutarFirebase();
 escutarComandosRelogio();
@@ -1616,10 +1631,14 @@ if (!salaId || ehRelogio) return;
 
 database.ref('salas/' + salaId + '/comandoRelogio').on('value', (snapshot) => {
 const comando = snapshot.val();
+let ignorar = ignorarPrimeiroComando;
+ignorarPrimeiroComando = false;
 if (!comando || !comando.id) return;
 if (comando.id === ultimoComandoRelogio) return;
 
 ultimoComandoRelogio = comando.id;
+salvarPartidaLocal();
+if (ignorar) return;
 
 if (comando.tipo === "ponto" && comando.jogador) {
 pontuar(comando.jogador);
@@ -1664,6 +1683,8 @@ if (!salaId) return;
 
 database.ref('salas/' + salaId).on('value', (snapshot) => {
 const dados = snapshot.val();
+
+if (relogioLinkFixo) mostrarEsperaRelogio(!(dados && dados.jogo));
 
 if (dados && dados.jogo) {
 configs = dados.configs || configs;
@@ -1772,6 +1793,7 @@ atualizarTelaVisual();
 iniciarCronometroVisual();
 setTimeout(iniciarCronometroVisual, 300);
 enviarDadosFirebase(`Jogo iniciado. | Sacando: ${nomeDoJogador(jogo.sacadorAtual)}.`);
+publicarSalaNoLinkFixo();
 setTimeout(() => {
 escutarFirebase();
 escutarComandosRelogio();
@@ -1795,9 +1817,64 @@ alert("Sala não encontrada!");
 });
 }
 
+// Link fixo: o relógio abre sempre o mesmo endereço e segue a partida atual deste celular.
+function obterChaveRelogio() {
+let chave = null;
+try { chave = localStorage.getItem("placarPro_chaveRelogio"); } catch(e) {}
+if (!chave) {
+let numeros = new Uint8Array(12);
+crypto.getRandomValues(numeros);
+chave = "relogio_" + Array.from(numeros).map(n => (n % 36).toString(36)).join("");
+try { localStorage.setItem("placarPro_chaveRelogio", chave); } catch(e) {}
+}
+return chave;
+}
+
+function publicarSalaNoLinkFixo() {
+if (!salaId || ehRelogio) return;
+database.ref('salas/' + obterChaveRelogio()).set({ salaAtual: salaId });
+}
+
+function copiarLinkFixoRelogio() {
+let link = window.location.origin + window.location.pathname + "?relogio=" + obterChaveRelogio();
+let manual = () => window.prompt("Copie o link do relógio:", link);
+if (navigator.clipboard && navigator.clipboard.writeText) {
+navigator.clipboard.writeText(link).then(() => alert("Link do relógio copiado!"), manual);
+} else {
+manual();
+}
+}
+
+function mostrarEsperaRelogio(mostrar) {
+document.getElementById("relogio-espera").style.display = mostrar ? "flex" : "none";
+}
+
+function conectarRelogioPorLinkFixo(chave) {
+relogioLinkFixo = true;
+ehRelogio = true;
+mostrarTelaRelogioLeve();
+mostrarEsperaRelogio(true);
+
+database.ref('salas/' + chave + '/salaAtual').on('value', (snapshot) => {
+const novaSala = snapshot.val();
+if (novaSala === salaId) return;
+desligarEscutador();
+salaId = novaSala || null;
+if (salaId) escutarFirebase();
+else mostrarEsperaRelogio(true);
+});
+}
+
 function verificarEntradaPorLink() {
 try {
 const params = new URLSearchParams(window.location.search);
+const chave = params.get("relogio");
+
+if (chave && /^relogio_[a-z0-9]{12}$/.test(chave)) {
+conectarRelogioPorLinkFixo(chave);
+return;
+}
+
 const codigo = params.get("sala");
 
 if (codigo) {
@@ -1839,6 +1916,7 @@ desligarEscutador();
 
 if (salaId && !ehRelogio) {
 database.ref('salas/' + salaId).remove();
+database.ref('salas/' + obterChaveRelogio()).remove();
 }
 
 localStorage.removeItem("placarPro_partidaAtual");
@@ -1945,6 +2023,10 @@ marcarAvisoTrocaSaqueSeMudou(sacadorAntesDoPonto);
 finalizarPonto('B');
 return;
 }
+}
+
+if (trocaLadoPorGamesAtiva() && (tA + tB) % 6 === 0) {
+jogo.mostrarTrocaLado = true;
 }
 
 } else {
@@ -2196,6 +2278,10 @@ function mostrarAvisoTrocaLado() {
 mostrarAvisoVisualEmTodasAsTelas("TROCA DE LADO");
 }
 
+function trocaLadoPorGamesAtiva() {
+return configs.trocaLado === "impares" || configs.trocaLado === "ambos";
+}
+
 function deveTrocarLadoPorGame() {
 if (configs.trocaLado !== "impares" && configs.trocaLado !== "ambos") return false;
 
@@ -2372,6 +2458,11 @@ else jogo.setsB++;
 
 let avisoTrocaPorSet = deveTrocarLadoPorSet();
 
+// Set decidido no tie-break sempre soma games ímpares (ex.: 7x6): troca de lado.
+if (jogo.emTieBreak && trocaLadoPorGamesAtiva() && jogo.setsA < configs.setsParaVencer && jogo.setsB < configs.setsParaVencer) {
+jogo.mostrarTrocaLado = true;
+}
+
 jogo.gamesA = 0;
 jogo.gamesB = 0;
 jogo.emTieBreak = false;
@@ -2399,7 +2490,16 @@ return;
 
 if (jogo.historico && jogo.historico.length > 0) {
 let e = JSON.parse(jogo.historico.pop());
+let estavaEncerrada = jogo.partidaEncerrada;
 Object.assign(jogo, e);
+if (estavaEncerrada && !jogo.partidaEncerrada) {
+// A partida voltou a ficar em andamento: tira do histórico o resultado corrigido.
+if (jogo.idHistorico) {
+salvarHistoricoPartidas(obterHistoricoPartidas().filter(p => p.id !== jogo.idHistorico));
+jogo.idHistorico = null;
+}
+iniciarCronometroVisual();
+}
 atualizarTelaVisual();
 enviarDadosFirebase("Ponto desfeito.");
 }
