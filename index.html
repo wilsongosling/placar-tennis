@@ -724,6 +724,9 @@ let salaId = null;
 let ehRelogio = false;
 let ultimoPlacarFalado = "";
 let ultimoComandoRelogio = null;
+let comandosJaContados = [];
+let ultimaBatida = Date.now();
+let ultimaReconexaoRelogio = 0;
 let ultimoAvisoVisualRelogio = null;
 let intervaloCronometro = null;
 let relogioLinkFixo = false;
@@ -1426,12 +1429,17 @@ if (frase.includes("Sacando")) return 1.02;
 return 1.05;
 }
 
+// Só para a voz: em português ela lê POINT como "ponto". Na tela continua MATCH POINT.
+function textoParaVoz(frase) {
+return frase.replace(/\bPOINT\b/g, "póint");
+}
+
 function falarParte() {
 if (indice >= partes.length) return;
 
 let frase = partes[indice];
 
-let fala = new SpeechSynthesisUtterance(frase);
+let fala = new SpeechSynthesisUtterance(textoParaVoz(frase));
 fala.lang = 'pt-BR';
 fala.rate = velocidadeDaFrase(frase);
 fala.pitch = 1;
@@ -1623,8 +1631,33 @@ origem: "relogio",
 timestamp: firebase.database.ServerValue.TIMESTAMP
 };
 
-database.ref('salas/' + salaId + '/comandoRelogio').set(comando);
+let chegou = false;
+database.ref('salas/' + salaId + '/comandoRelogio').set(comando).then(() => { chegou = true; }).catch(() => {});
+// Se o toque não chegar em 8 segundos, refaz a conexão. O toque pendente é reenviado sozinho.
+setTimeout(() => { if (!chegou) reconectarRelogio(); }, 8000);
 }
+
+// O relógio pausa a página para poupar bateria. Ao voltar, refaz a conexão e busca o placar atual.
+function reconectarRelogio() {
+if (!ehRelogio) return;
+let agora = Date.now();
+if (agora - ultimaReconexaoRelogio < 3000) return;
+ultimaReconexaoRelogio = agora;
+database.goOffline();
+database.goOnline();
+}
+
+// Se o relógio da página "pulou" mais de 4 segundos, ela esteve pausada.
+function verificarPausaRelogio() {
+let agora = Date.now();
+let ficouPausada = agora - ultimaBatida > 4000;
+ultimaBatida = agora;
+if (ficouPausada) reconectarRelogio();
+}
+
+document.addEventListener("visibilitychange", () => {
+if (document.visibilityState === "visible") reconectarRelogio();
+});
 
 function escutarComandosRelogio() {
 if (!salaId || ehRelogio) return;
@@ -1634,9 +1667,12 @@ const comando = snapshot.val();
 let ignorar = ignorarPrimeiroComando;
 ignorarPrimeiroComando = false;
 if (!comando || !comando.id) return;
-if (comando.id === ultimoComandoRelogio) return;
+if (comando.id === ultimoComandoRelogio || comandosJaContados.includes(comando.id)) return;
 
 ultimoComandoRelogio = comando.id;
+// Se o relógio reconectar e reenviar um toque antigo, ele não conta de novo.
+comandosJaContados.push(comando.id);
+if (comandosJaContados.length > 50) comandosJaContados.shift();
 salvarPartidaLocal();
 if (ignorar) return;
 
@@ -1655,9 +1691,14 @@ salvarPartidaLocal();
 
 if (!salaId) return;
 
+// O histórico de desfazer e as estatísticas ficam só no celular: eles crescem a cada ponto e atrasavam o relógio.
+let placarLeve = Object.assign({}, jogo);
+delete placarLeve.historico;
+delete placarLeve.estatisticas;
+
 let dadosAtualizacao = {
 configs: configs,
-jogo: jogo,
+jogo: placarLeve,
 textoLocucao: textoLocucao
 };
 
@@ -1687,8 +1728,11 @@ const dados = snapshot.val();
 if (relogioLinkFixo) mostrarEsperaRelogio(!(dados && dados.jogo));
 
 if (dados && dados.jogo) {
+// Quem marca o jogo é o celular. Só o relógio copia o placar que chega.
+if (ehRelogio) {
 configs = dados.configs || configs;
 jogo = dados.jogo;
+}
 atualizarTelaVisual();
 if (document.getElementById("tela-placar").style.display === "flex") iniciarCronometroVisual();
 
@@ -2588,6 +2632,7 @@ return;
 verificarEntradaPorLink();
 
 setInterval(function() {
+try { verificarPausaRelogio(); } catch(e) {}
 try {
 atualizarCronometro();
 } catch(e) {}
